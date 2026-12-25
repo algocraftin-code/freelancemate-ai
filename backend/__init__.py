@@ -1,0 +1,1 @@
+"""FreelanceMate AI backend package."""

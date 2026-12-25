@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Environment & Local Database
+.env
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/recordings/
+data/exports/
+
+# Node / Frontend builds (if added later)
+node_modules/
+.next/
+dist/
+
+# macOS
+.DS_Store
