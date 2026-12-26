@@ -2,7 +2,32 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  color-scheme: dark;
+}
+
 body {
   background-color: #06091b;
   color: #f4f6ff;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, "Noto Sans Devanagari", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid #8b5cf6;
+  outline-offset: 2px;
+}
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(139, 128, 255, 0.25); border-radius: 99px; }
+
+@media print {
+  aside, header, .no-print { display: none !important; }
+  body { background: #fff !important; color: #111 !important; }
+  .print-surface { background: #fff !important; color: #111 !important; border: none !important; box-shadow: none !important; }
 }

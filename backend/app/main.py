@@ -4,18 +4,85 @@ from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from typing import Any, List, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.ai.ollama_client import check_ollama_status, chat_with_ollama
 from app.ai_engine import analyze_meeting_utterance, analyze_technical_input, generate_estimate_breakdown, generate_proposal_draft
-from app.audio.speech import speak_with_macos_say
-from app.audio.transcriber import whisper_status
+from app.audio.speech import list_available_voices, speak_with_macos_say
+from app.audio.transcriber import transcribe_audio_bytes, whisper_status
 from app.config import CORS_ORIGINS, OLLAMA_MODEL
 from app.core.security import create_access_token, decode_access_token, hash_password, verify_password
-from app.database.db import Client, Estimate, Invoice, Meeting, Project, Proposal, TechNote, User, get_db, init_db
+from app.database.db import Client, Estimate, Invoice, Meeting, Project, Proposal, TechNote, User, engine, get_db, init_db
+
+def _seed_demo_if_empty(db: Session) -> None:
+    if db.query(Client).count() > 0 or db.query(Project).count() > 0 or db.query(Meeting).count() > 0:
+        return
+    c1 = Client(name="Arjun Mehta", company="ShopPulse India", email="arjun@shoppulse.in", stage="Won", value=65000, next_followup="2026-12-27", notes="FastAPI e-commerce backend", is_demo=True)
+    c2 = Client(name="Priya Nair", company="FinEdge CRM", email="priya@finedge.io", stage="Won", value=85000, next_followup="2026-12-29", notes="Internal CRM dashboard", is_demo=True)
+    c3 = Client(name="Vikram Kapoor", company="PaySwift Tech", email="vikram@payswift.co", stage="Won", value=50000, next_followup="2026-12-30", notes="Razorpay webhooks & payouts", is_demo=True)
+    c4 = Client(name="Neha Verma", company="CraftKart Studio", email="neha@craftkart.in", stage="Proposal", value=42000, next_followup="2026-12-26", notes="Asked for 7-day Razorpay integration", is_demo=True)
+    c5 = Client(name="Daniel Carter", company="NorthStar Labs", email="daniel@northstar.dev", stage="Meeting", value=110000, next_followup="2026-12-28", notes="AI analytics dashboard MVP", is_demo=True)
+    c6 = Client(name="Sana Khan", company="EduFlow Academy", email="sana@eduflow.in", stage="Contacted", value=35000, next_followup="2026-12-31", notes="Student portal phase 1", is_demo=True)
+    db.add_all([c1, c2, c3, c4, c5, c6])
+    db.flush()
+
+    db.add_all([
+        Project(client_id=c1.id, name="E-Commerce API", description="Catalog, cart & checkout REST APIs", status="In Progress", progress=70, budget=65000, due_date="2026-12-30", is_demo=True),
+        Project(client_id=c2.id, name="CRM Dashboard", description="Lead pipeline & revenue reporting", status="Planning", progress=15, budget=85000, due_date="2027-01-06", is_demo=True),
+        Project(client_id=c3.id, name="Payment Integration", description="Webhook verification & payout sync", status="Review", progress=90, budget=50000, due_date="2026-12-27", is_demo=True),
+    ])
+
+    db.add(Meeting(
+        client_id=c4.id,
+        title="CraftKart API & Razorpay Scoping",
+        mode="Hybrid",
+        status="Ready",
+        consent_confirmed=True,
+        transcript_json=json.dumps([
+            {"speaker": "Client", "text": "Can you deliver the project in 7 days?"},
+            {"speaker": "You", "text": "Let me check the requirements and get back to you."},
+            {"speaker": "Client", "text": "Also, can you integrate Razorpay?"},
+        ]),
+        hindi_explanation="क्लाइंट 7 दिनों में प्रोजेक्ट देने के लिए कह रहे हैं और Razorpay इंटीग्रेशन भी चाहिए। इसका मतलब है कि उन्हें जल्दी डिलीवरी और पेमेंट गेटवे इंटीग्रेशन दोनों चाहिए।",
+        suggested_reply="Thanks for the details! I'll review the requirements for Razorpay integration and confirm the delivery timeline. Could you please share any specific preferences or documentation?",
+        notes_json=json.dumps([
+            {"content": "Client Requirement: FastAPI backend with Razorpay", "done": True},
+            {"content": "Timeline: 7 days (tentative)", "done": True},
+            {"content": "Next Step: Share detailed proposal", "done": False},
+        ]),
+    ))
+
+    db.add_all([
+        Proposal(client_id=c4.id, title="FastAPI Backend & Razorpay Integration", requirements="7-day FastAPI + Razorpay MVP", scope="- FastAPI REST APIs\n- Razorpay checkout & webhooks\n- Swagger docs", timeline="Days 1-2: Setup\nDays 3-5: Razorpay\nDays 6-7: QA", amount=69000, status="Sent"),
+        Proposal(client_id=c1.id, title="E-Commerce API Optimization", requirements="Scalable catalog & checkout APIs", scope="- Product catalog\n- Cart & order webhooks", timeline="2 weeks", amount=65000, status="Accepted"),
+    ])
+
+    db.add(Estimate(
+        client_id=c4.id,
+        title="CraftKart FastAPI + Razorpay MVP",
+        requirements="FastAPI backend + Razorpay checkout + webhooks",
+        hourly_rate=1500,
+        buffer_percent=15,
+        items_json=json.dumps([
+            {"task_name": "Discovery & API schema", "hours": 4, "rate": 1500},
+            {"task_name": "FastAPI backend endpoints", "hours": 14, "rate": 1500},
+            {"task_name": "Razorpay checkout & webhooks", "hours": 8, "rate": 1500},
+            {"task_name": "QA & deployment", "hours": 6, "rate": 1500},
+        ]),
+        risks_json=json.dumps(["7-day timeline requires immediate Razorpay test keys."]),
+        total_estimated=55200,
+    ))
+
+    db.add_all([
+        Invoice(invoice_number="INV-2026-001", client_id=c1.id, due_date="2026-12-10", status="Paid", items_json=json.dumps([{"description": "E-Commerce API Phase 1", "qty": 1, "rate": 65000}]), total=65000, amount_paid=65000),
+        Invoice(invoice_number="INV-2026-002", client_id=c3.id, due_date="2026-12-20", status="Paid", items_json=json.dumps([{"description": "Razorpay Webhook Integration", "qty": 1, "rate": 60000}]), total=60000, amount_paid=60000),
+        Invoice(invoice_number="INV-2026-003", client_id=c4.id, due_date="2027-01-05", status="Sent", items_json=json.dumps([{"description": "CraftKart Kickoff Advance", "qty": 1, "rate": 25000}]), total=25000, amount_paid=0),
+    ])
+    db.commit()
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -30,6 +97,7 @@ async def lifespan(_app: FastAPI):
                 role="Freelancer",
             ))
             db.commit()
+        _seed_demo_if_empty(db)
     finally:
         db.close()
     yield
@@ -113,7 +181,8 @@ class MeetingTurnRequest(BaseModel):
 class ApproveReplyRequest(BaseModel):
     text: str = Field(..., min_length=1)
     speak: bool = False
-    disclose_ai: bool = True
+    disclose_ai: bool = False
+    voice: str = "Rishi"
 
 
 class ProposalCreate(BaseModel):
@@ -164,6 +233,78 @@ class SpeechRequest(BaseModel):
     text: str = Field(..., min_length=1)
     approved: bool = False
     dry_run: bool = False
+    voice: str = "Rishi"
+
+
+# ---- Dashboard Real Aggregates & Demo Controls ----
+@app.get("/api/dashboard")
+def get_dashboard(range: str = "3M", db: Session = Depends(get_db)):
+    clients = db.query(Client).all()
+    projects = db.query(Project).order_by(Project.id.desc()).all()
+    meetings = db.query(Meeting).order_by(Meeting.id.desc()).all()
+    invoices = db.query(Invoice).order_by(Invoice.id.asc()).all()
+
+    collected = round(sum(float(i.amount_paid or 0) for i in invoices), 2)
+    outstanding = round(sum(max(0.0, float(i.total or 0) - float(i.amount_paid or 0)) for i in invoices), 2)
+    has_demo = any(c.is_demo for c in clients) or any(p.is_demo for p in projects)
+
+    # Real cumulative points from invoices in PostgreSQL
+    points = []
+    running = 0.0
+    for inv in invoices:
+        paid = float(inv.amount_paid or 0)
+        if paid > 0:
+            running += paid
+            points.append({"label": inv.invoice_number, "value": paid, "cumulative": round(running, 2)})
+    if not points:
+        points = [{"label": "Now", "value": 0, "cumulative": 0}]
+
+    upcoming = []
+    for m in meetings[:2]:
+        upcoming.append({
+            "kind": "meeting",
+            "title": m.title,
+            "subtitle": f"Mode: {m.mode} • {len(json.loads(m.transcript_json or '[]'))} lines",
+            "action": "Join",
+            "route": "/meetings",
+        })
+    for p in projects:
+        if p.status != "Completed" and p.due_date:
+            upcoming.append({
+                "kind": "deadline",
+                "title": f"Deadline: {p.name}",
+                "subtitle": f"Due {p.due_date} • {p.progress}%",
+                "action": "Open",
+                "route": "/projects",
+            })
+            if len(upcoming) >= 4:
+                break
+
+    return {
+        "kpis": {
+            "total_clients": len(clients),
+            "active_projects": sum(1 for p in projects if p.status != "Completed"),
+            "collected_earnings": collected,
+            "outstanding": outstanding,
+        },
+        "earnings": {"range": range, "total": collected, "points": points},
+        "projects": [{"id": p.id, "name": p.name, "status": p.status, "progress": p.progress, "due_date": p.due_date} for p in projects[:4]],
+        "upcoming": upcoming[:4],
+        "has_demo_data": has_demo,
+    }
+
+
+@app.post("/api/data/clear-demo")
+def clear_demo_data(db: Session = Depends(get_db)):
+    db.query(Project).filter(Project.is_demo == True).delete()
+    db.query(Client).filter(Client.is_demo == True).delete()
+    db.commit()
+    return {"cleared": True}
+
+
+@app.get("/api/speech/voices")
+def get_speech_voices():
+    return {"voices": list_available_voices()}
 
 
 # ---- Health & Modules ----
@@ -172,6 +313,7 @@ async def health():
     ollama = await check_ollama_status()
     return {
         "status": "ok",
+        "database": engine.dialect.name,
         "ollama": ollama,
         "default_model": OLLAMA_MODEL,
         "whisper": whisper_status(),
@@ -325,6 +467,41 @@ def meeting_turn(meeting_id: int, payload: MeetingTurnRequest, db: Session = Dep
     return _serialize_meeting(m)
 
 
+@app.post("/api/meetings/{meeting_id}/transcribe-audio")
+async def transcribe_meeting_audio(
+    meeting_id: int,
+    file: UploadFile = File(...),
+    speaker: str = Form("Client"),
+    db: Session = Depends(get_db),
+):
+    m = db.query(Meeting).filter(Meeting.id == meeting_id).first()
+    if not m:
+        raise HTTPException(status_code=404, detail="Meeting not found")
+    raw = await file.read()
+    ext = "." + (file.filename.rsplit(".", 1)[-1] if file.filename and "." in file.filename else "webm")
+    res_tr = transcribe_audio_bytes(raw, suffix=ext)
+    if not res_tr.get("ok"):
+        raise HTTPException(status_code=400, detail=res_tr.get("error", "Transcription failed"))
+    text = res_tr.get("text", "").strip()
+    if not text:
+        return {"transcribed_text": "", "meeting": _serialize_meeting(m)}
+
+    tr = json.loads(m.transcript_json or "[]")
+    tr.append({"speaker": speaker, "text": text})
+    if speaker == "Client":
+        res = analyze_meeting_utterance(text, tr)
+        m.hindi_explanation = res["hindi_explanation"]
+        m.suggested_reply = res["suggested_reply"]
+        notes = json.loads(m.notes_json or "[]")
+        if res.get("action_item"):
+            notes.append({"content": res["action_item"], "done": False})
+        m.notes_json = json.dumps(notes)
+    m.transcript_json = json.dumps(tr)
+    db.commit()
+    db.refresh(m)
+    return {"transcribed_text": text, "meeting": _serialize_meeting(m)}
+
+
 @app.post("/api/meetings/{meeting_id}/approve")
 def approve_meeting_reply(meeting_id: int, payload: ApproveReplyRequest, db: Session = Depends(get_db)):
     m = db.query(Meeting).filter(Meeting.id == meeting_id).first()
@@ -337,7 +514,7 @@ def approve_meeting_reply(meeting_id: int, payload: ApproveReplyRequest, db: Ses
     m.transcript_json = json.dumps(tr)
     db.commit()
     db.refresh(m)
-    speech_res = speak_with_macos_say(text, approved=True, dry_run=not payload.speak)
+    speech_res = speak_with_macos_say(text, approved=True, dry_run=not payload.speak, voice=payload.voice)
     out = _serialize_meeting(m)
     out["speech"] = speech_res
     return out
@@ -519,7 +696,7 @@ async def ai_chat(payload: ChatRequest):
 
 @app.post("/api/speech/speak")
 def speak(payload: SpeechRequest):
-    res = speak_with_macos_say(payload.text, approved=payload.approved, dry_run=payload.dry_run)
+    res = speak_with_macos_say(payload.text, approved=payload.approved, dry_run=payload.dry_run, voice=payload.voice)
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("error"))
     return res
